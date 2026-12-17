@@ -2648,11 +2648,22 @@ async function prepareAlbumRecordingAudio(){
  return track;
 }
 async function recordMemoryAlbum(){
- const canCaptureScreen=!!navigator.mediaDevices?.getDisplayMedia&&typeof MediaRecorder!=='undefined';
+ // Select the capture route by operating system and actual browser capability.
+ // iOS always uses native Screen Recording to avoid the persistent Broadcast picker.
+ const ua=navigator.userAgent||'';
+ const isIOSDevice=/iPad|iPhone|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ const isAndroidDevice=/Android/i.test(ua);
+ const hasBrowserCapture=!!navigator.mediaDevices?.getDisplayMedia&&typeof MediaRecorder!=='undefined';
+ const canCaptureScreen=!isIOSDevice&&hasBrowserCapture;
  if(!canCaptureScreen){
   if(!mobileNativeRecordingArmed){
    mobileNativeRecordingArmed=true;
-   alert('此手機瀏覽器不支援網頁直接擷取螢幕。請先使用手機內建「螢幕錄影」功能開始錄製，再回到此頁按一次「保存相册／錄製影片」，相册便會全螢幕自動播放。影片由手機系統保存。');
+   const nativeHelp=isIOSDevice
+    ?'手機錄影請使用 iPhone 原生螢幕錄影：先點「好」，再從控制中心啟動「螢幕錄影」。開始錄影後回到相冊，再按一次「保存相册／錄製影片」，相冊便會自動播放完整內容。請不要選擇「螢幕共享／廣播」，以免共享控制視窗停留在畫面上。影片由 iPhone 保存到照片 App。'
+    :isAndroidDevice
+     ?'手機錄影請使用 Android 系統螢幕錄影：先點「好」，再從螢幕頂端向下滑開快速設定，啟動「螢幕錄影／錄製螢幕」。開始錄影後回到相冊，再按一次「保存相册／錄製影片」，相冊便會自動播放完整內容。播放完成後從通知列停止錄影，影片會保存到手機相簿。'
+     :'此瀏覽器不支援網頁直接擷取螢幕。請先使用裝置內建的螢幕錄影功能開始錄製，再回到此頁按一次「保存相册／錄製影片」，相冊便會自動播放完整內容。';
+   alert(nativeHelp);
    return;
   }
   mobileNativeRecordingArmed=false;
