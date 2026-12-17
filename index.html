@@ -1849,7 +1849,7 @@ body.readonly-package #readonlyPackageNotice{
   <button id="exportReadOnlyPackage" type="button" class="toolbar-save">打包唯读相册</button>
   <div id="musicControls" class="music-controls">
    <label class="music-upload-label" for="musicUpload">♫ 上传音乐</label>
-   <input id="musicUpload" type="file" accept="audio/*" hidden>
+   <input id="musicUpload" type="file" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" hidden>
    <button id="musicToggle" type="button" disabled>播放音乐</button>
    <label class="music-volume-label" for="musicVolume">音量</label>
    <input id="musicVolume" type="range" min="0" max="1" step="0.05" value="0.55" aria-label="音乐音量">
@@ -2530,23 +2530,56 @@ async function restoreMusic(){
 }
 musicUpload?.addEventListener('change',async()=>{
  const file=musicUpload.files?.[0];if(!file)return;
- if(!file.type.startsWith('audio/')){alert('请选择 MP3、WAV、M4A 或其他音频文件。');musicUpload.value='';return;}
+ // Some mobile file pickers return an empty or generic MIME type for valid audio.
+ // Accept known audio extensions as a fallback, then let the browser decode the file.
+ const fileName=(file.name||'').toLowerCase();
+ const audioExtension=/\.(mp3|wav|m4a|aac|ogg|flac|opus|weba)$/i.test(fileName);
+ const audioMime=/^(audio\/|application\/ogg$)/i.test(file.type||'');
+ if(!audioMime&&!audioExtension){
+  alert('请选择 MP3、WAV、M4A、AAC、OGG 或 FLAC 音频文件。');
+  musicUpload.value='';
+  return;
+ }
  try{
   // Stop the default track immediately; the uploaded track becomes the only looping track.
-  applyMusic(file,file.name);
-  await persistMusic(file,file.name);
+  applyMusic(file,file.name||'uploaded-audio');
+  await persistMusic(file,file.name||'uploaded-audio');
   await tryStartMusic();
+  if(albumMusic.error){
+   throw new Error('浏览器无法解码此音频，请尝试转换为标准 MP3 或 M4A。');
+  }
   alert('音乐已更换并保存到本机，之后会循环播放。');
  }catch(e){
   console.error(e);
-  alert('音乐已切换，但保存失败；请检查浏览器储存空间。');
+  alert('音乐未能完整保存或播放：'+(e?.message||'请检查浏览器是否支持此音频格式及本机储存空间。'));
  }
 });
 musicToggle?.addEventListener('click',async()=>{
  if(albumMusic.paused){await tryStartMusic();}
  else{albumMusic.pause();musicToggle.textContent='播放音乐';}
 });
-musicVolume?.addEventListener('input',()=>{albumMusic.volume=Number(musicVolume.value);});
+musicVolume?.addEventListener('input',()=>{
+ const value=Number(musicVolume.value);
+ // iOS Safari may ignore HTMLMediaElement.volume. Use Web Audio gain when available.
+ try{
+  if(albumRecordAudioContext&&albumMusicGain){
+   albumMusicGain.gain.setTargetAtTime(value,albumRecordAudioContext.currentTime,.015);
+  }else{
+   albumMusic.volume=value;
+  }
+ }catch(e){albumMusic.volume=value;}
+});
+musicVolume?.addEventListener('change',async()=>{
+ // Initialize the gain route on the user's direct interaction for iOS compatibility.
+ try{
+  const isIOS=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  if(isIOS&&!albumRecordAudioContext){
+   ensureAlbumAudioGraph();
+   await albumRecordAudioContext.resume();
+   albumMusicGain.gain.setTargetAtTime(Number(musicVolume.value),albumRecordAudioContext.currentTime,.015);
+  }
+ }catch(e){console.warn('Mobile volume control fallback:',e);}
+});
 albumMusic?.addEventListener('play',()=>{musicToggle.textContent='暂停音乐';});
 albumMusic?.addEventListener('pause',()=>{musicToggle.textContent='播放音乐';});
 albumMusic?.addEventListener('ended',()=>{musicToggle.textContent='播放音乐';});
@@ -2628,19 +2661,24 @@ async function playAlbumForNativeScreenRecording(){
  }catch(err){alert('無法播放回憶相册：'+(err?.message||'未知錯誤'));}
  finally{mobilePlaybackRunning=false;}
 }
-let albumRecordAudioContext=null,albumRecordAudioSource=null,albumRecordDestination=null;
+let albumRecordAudioContext=null,albumRecordAudioSource=null,albumRecordDestination=null,albumMusicGain=null;
+function ensureAlbumAudioGraph(){
+ if(albumRecordAudioContext)return;
+ const AudioContextClass=window.AudioContext||window.webkitAudioContext;
+ if(!AudioContextClass)throw new Error('此瀏覽器不支援音訊增益控制');
+ albumRecordAudioContext=new AudioContextClass();
+ albumRecordAudioSource=albumRecordAudioContext.createMediaElementSource(albumMusic);
+ albumMusicGain=albumRecordAudioContext.createGain();
+ albumRecordDestination=albumRecordAudioContext.createMediaStreamDestination();
+ albumRecordAudioSource.connect(albumMusicGain);
+ albumMusicGain.connect(albumRecordAudioContext.destination);
+ albumMusicGain.connect(albumRecordDestination);
+ albumMusic.volume=1;
+ albumMusicGain.gain.value=Number(musicVolume?.value||.55);
+}
 async function prepareAlbumRecordingAudio(){
  if(!albumMusic)throw new Error('找不到相册音樂播放器');
- const AudioContextClass=window.AudioContext||window.webkitAudioContext;
- if(!AudioContextClass)throw new Error('此瀏覽器不支援將音樂加入影片錄製');
- if(!albumRecordAudioContext){
-  albumRecordAudioContext=new AudioContextClass();
-  albumRecordAudioSource=albumRecordAudioContext.createMediaElementSource(albumMusic);
-  albumRecordDestination=albumRecordAudioContext.createMediaStreamDestination();
-  // Keep music audible to the visitor and route a clean copy into the recording.
-  albumRecordAudioSource.connect(albumRecordAudioContext.destination);
-  albumRecordAudioSource.connect(albumRecordDestination);
- }
+ ensureAlbumAudioGraph();
  await albumRecordAudioContext.resume();
  if(albumMusic.paused)await albumMusic.play();
  const track=albumRecordDestination.stream.getAudioTracks()[0];
